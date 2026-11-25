@@ -26,7 +26,7 @@ namespace Reflexer::Generator {
 using TransitionMap = std::array<int, 128>;
 
 /// @brief Maps positions in the tree to positions which can follow
-using PositionSet = std::vector<std::flat_set<size_t>>;
+using PositionSet = std::vector<Methods::Set<size_t, Methods::BasicHasher>>;
 
 /// @brief Maps position index to the character in the regex it represents
 using PositionMap = std::vector<char>;
@@ -89,9 +89,12 @@ consteval std::bitset<128> CtrlCharMask() {
  * Later improvement by selecting a different hashing approach would eliminate
  * need for both string and an ordered set. */
 struct DFAState {
-  std::flat_set<size_t> positions{};
+  Methods::Set<size_t> positions{};
 
-  constexpr bool operator==(DFAState const &) const = default;
+  constexpr DFAState() = default;
+  constexpr DFAState(Methods::Set<size_t> const &p) : positions(p) {}
+
+  [[nodiscard]] constexpr bool operator==(DFAState const &) const noexcept;
 };
 
 struct DFA {
@@ -110,7 +113,7 @@ namespace Reflexer::Generator {
 
 struct ParsingContext {
   std::vector<Rules::Rule> rules{};
-  std::vector<std::flat_set<size_t>> pos_set{};
+  std::vector<Methods::Set<size_t, Methods::BasicHasher>> pos_set{};
   std::vector<char> pos_map{};
   std::flat_map<size_t, size_t> end_marker_map{};
   int pos_cnt = 0;
@@ -120,19 +123,33 @@ struct ParsingContext {
 // needed
 #define maybe_constexpr consteval
 
+struct DFAStateHasher {
+  constexpr std::size_t operator()(DFAState const &state) {
+    std::size_t hash = 0;
+    for (size_t const pos : state.positions)
+      hash = Methods::hash_combine(hash, pos);
+    return hash;
+  }
+};
+
+constexpr bool DFAState::operator==(DFAState const &s) const noexcept {
+  return DFAStateHasher{}(*this) == DFAStateHasher{}(s);
+}
+
 maybe_constexpr DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
   DFA dfa{};
 
   // The amount of information in DFAState objects is not necessary after
   // construction, so maintain a temporary mapping of DFAStates to transition
   // indices
-  std::vector<DFAState> state_map{};
+  // std::vector<DFAState> state_map{};
+  Methods::Map<DFAState, size_t, DFAStateHasher> state_map{};
 
   std::vector<DFAState> to_visit{};
 
   auto &root_rule = ctx.rules.at(root_ptr);
   to_visit.emplace_back(*root_rule.firstpos);
-  state_map.emplace_back(*root_rule.firstpos);
+  state_map.emplace(*root_rule.firstpos, 0ul);
 
   // Back of dfa.transitions should always be the "current" state
   dfa.transitions.emplace_back();
@@ -142,9 +159,8 @@ maybe_constexpr DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
     DFAState state = to_visit.back();
     to_visit.pop_back();
 
-    const size_t state_idx = Methods::index_of(state_map, state).value();
+    const size_t state_idx = state_map.at_throwing(state);
 
-    // std::flat_map<char, std::flat_set<size_t>> char_to_pos_set{};
     Methods::Map<char, Methods::Set<size_t, Methods::BasicHasher>,
                  Methods::BasicHasher>
         char_to_pos_set{};
@@ -166,6 +182,7 @@ maybe_constexpr DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
     if (char_to_pos_set.contains(END_CHAR)) {
       // I need to figure out what the hell I was trying to do here in the first
       // place
+      throw std::runtime_error("There is at least one acc state recognized");
       auto &end_char_pos_set = char_to_pos_set.at_throwing(END_CHAR);
       const size_t acc_idx = *end_char_pos_set.begin();
       dfa.accepting_states.emplace_back(state_idx,
@@ -195,21 +212,20 @@ maybe_constexpr DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
       for (size_t pos : positions)
         new_state.positions.insert_range(ctx.pos_set[pos]);
 
-      std::optional<size_t> new_state_idx =
-          Methods::index_of(state_map, new_state);
+      size_t mapped_state_idx =
+          state_map.at(new_state).value_or(dfa.transitions.size());
 
-      if (!new_state_idx.has_value()) {
+      if (mapped_state_idx == dfa.transitions.size()) {
         dfa.transitions.emplace_back();
         dfa.transitions.back().fill(-1);
-        state_map.emplace_back(new_state);
+        state_map.emplace(new_state, mapped_state_idx);
         to_visit.emplace(to_visit.begin(), std::move(new_state));
-        new_state_idx.emplace(dfa.transitions.size() - 1);
       }
 
-      dfa.transitions.at(state_idx).at(c) = *new_state_idx;
+      dfa.transitions.at(state_idx).at(c) = mapped_state_idx;
       if (c == ANY_CHAR) {
         auto &trans = dfa.transitions.at(state_idx);
-        auto next = *new_state_idx;
+        auto next = mapped_state_idx;
 
         for (char i = 32; i < 127; ++i)
           trans[i] = next;
@@ -239,6 +255,7 @@ maybe_constexpr Rules::Rule &SolveTree(std::vector<Rules::Rule> &rules,
 
       for (size_t child_idx : r.children) {
         Rules::Rule child_rule = SolveTree(rules, followpos, child_idx);
+        assert(child_rule.solved);
         enclosing_rule.nullable =
             *enclosing_rule.nullable || *child_rule.nullable;
         enclosing_rule.firstpos->insert_range(*child_rule.firstpos);
@@ -252,11 +269,14 @@ maybe_constexpr Rules::Rule &SolveTree(std::vector<Rules::Rule> &rules,
       Rules::Rule &left = SolveTree(rules, followpos, *r.left_child);
       Rules::Rule &right = SolveTree(rules, followpos, *r.right_child);
 
+      assert(left.solved);
+      assert(right.solved);
+
       assert(!left.firstpos->empty());
       assert(!left.lastpos->empty());
 
-      assert(!right.firstpos->empty());
-      assert(!right.lastpos->empty());
+      // assert(!right.firstpos->empty());
+      // assert(!right.lastpos->empty());
 
       enclosing_rule.nullable = *left.nullable && *right.nullable;
 
@@ -276,6 +296,7 @@ maybe_constexpr Rules::Rule &SolveTree(std::vector<Rules::Rule> &rules,
       assert(r.child.has_value() && !r.max_repeat.has_value());
 
       Rules::Rule &child = SolveTree(rules, followpos, *r.child);
+      assert(child.solved);
 
       assert(!child.firstpos->empty());
       assert(!child.lastpos->empty());
@@ -304,13 +325,14 @@ maybe_constexpr Rules::Rule &SolveTree(std::vector<Rules::Rule> &rules,
     }
     maybe_constexpr void operator()(Rules::EndMarker &r) {
       enclosing_rule.nullable = false;
-      enclosing_rule.firstpos = {r.pos};
+      enclosing_rule.firstpos.emplace();
       enclosing_rule.lastpos = {r.pos};
     }
   };
 
   Rules::Rule &rule = rules.at(root_ptr);
   std::visit(Vis{rule, rules, followpos}, rule);
+  rule.solved = true;
   return rule;
 }
 

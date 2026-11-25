@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <compare>
 #include <concepts>
 #include <cstddef>
@@ -56,6 +58,12 @@ template <typename T> struct Deque {
 
 private:
   std::vector<T> _vec{};
+};
+
+struct BasicHasher {
+  constexpr std::size_t operator()(size_t const s) { return s; }
+
+  constexpr std::size_t operator()(char const c) { return c; }
 };
 
 template <typename T>
@@ -164,13 +172,120 @@ private:
   const Iter _end_it;
   Iter _it;
 };
+template <typename T> struct ConstSkippingIterator {
+  // Required to hold onto start/end iterators so we can safely deref the vec
+  // iterator to check optional engagement
+  using Iter = std::vector<std::optional<T>>::const_iterator;
 
-template <typename K, typename Hasher = std::hash<K>>
+  constexpr ConstSkippingIterator(Iter &&it, Iter const &start_it,
+                                  Iter const &end_it)
+      : _it(std::move(it)), _start_it(start_it), _end_it(end_it) {}
+
+  constexpr ConstSkippingIterator &operator+=(int const amt) {
+    const int step = (amt < 0) ? -1 : 1;
+    int steps = 0;
+    while (steps < amt) {
+      do {
+        _it += step;
+      } while ((_it < _end_it) && !_it->has_value());
+      steps++;
+    }
+    return *this;
+  }
+  constexpr ConstSkippingIterator &operator-=(int const amt) {
+    return operator+=(-amt);
+  }
+
+  constexpr ConstSkippingIterator &operator--() { return *this -= 1; }
+  constexpr ConstSkippingIterator operator--(int) {
+    auto ret = *this;
+    *this -= 1;
+    return ret;
+  }
+
+  /* required by weakly_incrementable */
+  using difference_type = std::ptrdiff_t;
+  constexpr ConstSkippingIterator &operator++() { return *this += 1; }
+  constexpr ConstSkippingIterator operator++(int) {
+    auto ret = *this;
+    *this += 1;
+    return ret;
+  }
+
+  /* required by indirectly_readable */
+  using value_type = T;
+  constexpr auto &&operator*(this auto &&self) {
+    static constexpr std::string_view loc_str = std::define_static_string(
+        std::meta::display_string_of(^^decltype(self)) +
+        std::string(" dereference caused empty optional access"));
+
+    try {
+      return std::forward_like<decltype(self)>(self._it)->value();
+    } catch (std::bad_optional_access) {
+      throw std::runtime_error(std::string(loc_str));
+    }
+  }
+
+  /* required by WeakEqualityComparable (expositional concept, required I is
+   * equality comparable with itself) */
+  [[nodiscard]] constexpr bool
+  operator==(ConstSkippingIterator const &o) const {
+    return _it == o._it;
+  }
+  [[nodiscard]] constexpr bool
+  operator!=(ConstSkippingIterator const &o) const {
+    return _it != o._it;
+  }
+  [[nodiscard]] std::weak_ordering constexpr
+  operator<=>(ConstSkippingIterator const &o) const {
+    return _it <=> o._it;
+  }
+
+  constexpr ConstSkippingIterator operator+(int const amt) {
+    auto ret = *this;
+    ret._it += amt;
+    return ret;
+  }
+  constexpr ConstSkippingIterator operator-(int const amt) {
+    return *this + -amt;
+  }
+
+  /* required by semiregular */
+  constexpr ConstSkippingIterator() = default;
+  constexpr ConstSkippingIterator(ConstSkippingIterator const &) = default;
+  constexpr ConstSkippingIterator &operator=(ConstSkippingIterator const i) {
+    _it = i._it;
+    _end_it = i._end_it;
+    _start_it = i._start_it;
+  };
+  constexpr ConstSkippingIterator(ConstSkippingIterator &&) = default;
+  constexpr ConstSkippingIterator &
+  operator=(ConstSkippingIterator &&) = default;
+
+private:
+  [[nodiscard]] constexpr bool inrange_below() const noexcept {
+    return (_it >= _start_it);
+  }
+  [[nodiscard]] constexpr bool inrange_above() const noexcept {
+    return (_it < _end_it);
+  }
+
+  const Iter _start_it;
+  const Iter _end_it;
+  Iter _it;
+};
+
+static constexpr std::size_t HASH_PROBE_STEP = 1;
+static constexpr std::size_t HASH_PROBE_POWER = 2;
+static constexpr std::size_t HASH_INITIAL_SIZE = 16;
+
+template <typename K, typename Hasher = BasicHasher>
   requires(std::is_invocable_r_v<std::size_t, Hasher, K>)
 struct Set {
   /** @brief Insert the key into the set if not already present. Returns boolean
    * indicating whether the key was added to the set. */
   template <typename U> constexpr bool insert(U &&u) {
+    assert(!_keys.empty());
     auto pos = find(u);
     if (!pos.has_value()) {
       std::size_t idx = pos.error();
@@ -231,22 +346,33 @@ struct Set {
 
   constexpr SkippingIterator<K> begin() {
     auto it = _keys.begin();
-    while (!it->has_value())
+    while ((it < _keys.end()) && !it->has_value())
       it++;
     return SkippingIterator<K>(std::move(it), _keys.begin(), _keys.end());
   }
-  constexpr SkippingIterator<const K> begin() const {
+  constexpr ConstSkippingIterator<K> begin() const {
     auto it = _keys.cbegin();
-    while (!it->has_value())
+    while ((it < _keys.cend()) && !it->has_value())
       it++;
-    return SkippingIterator<K>(std::move(it), _keys.cbegin(), _keys.cend());
+    return ConstSkippingIterator<K>(std::move(it), _keys.cbegin(),
+                                    _keys.cend());
   }
 
   constexpr SkippingIterator<K> end() {
     return SkippingIterator<K>(_keys.end(), _keys.begin(), _keys.end());
   }
-  constexpr SkippingIterator<const K> end() const {
-    return SkippingIterator<K>(_keys.cend(), _keys.cbegin(), _keys.cend());
+  constexpr ConstSkippingIterator<K> end() const {
+    return ConstSkippingIterator<K>(_keys.cend(), _keys.cbegin(), _keys.cend());
+  }
+
+  template <typename... Ts>
+    requires(std::is_same_v<K, std::remove_cvref_t<Ts>> && ...)
+  constexpr Set(Ts &&...ts)
+      : _elements(sizeof...(Ts)),
+        _load_factor(static_cast<double>(sizeof...(Ts)) /
+                     static_cast<double>(std::bit_ceil(sizeof...(Ts)))),
+        _keys(std::bit_ceil(sizeof...(Ts)), std::nullopt) {
+    (insert(std::forward<Ts>(ts)), ...);
   }
 
 private:
@@ -265,17 +391,21 @@ private:
   }
 
   /** @brief Calculate the hash for the given key. */
-  constexpr std::size_t hash(K const &k) const {
-    return Hasher{}(k) % _keys.size();
+  constexpr std::size_t hash(K const &k, std::size_t probe) const {
+    for (std::size_t p = 1; p < HASH_PROBE_POWER; p++)
+      probe *= probe;
+
+    return (Hasher{}(k) + probe) % _keys.size();
   }
 
   /** @brief Find the first open slot for the given key. */
   constexpr std::size_t find_open(K const &k) const {
-    std::size_t h = hash(k);
     std::size_t probe = 0;
-    while (_keys[(h + probe) % _keys.size()].has_value())
-      probe += PROBE_STEP;
-    return (h + probe) % _keys.size();
+
+    while (_keys[hash(k, probe)].has_value())
+      probe += HASH_PROBE_STEP;
+
+    return hash(k, probe);
   }
 
   /** @brief Resize and rehash the table. Invalidates all previous indices. */
@@ -296,15 +426,14 @@ private:
    * key could be placed, otherwise it represents the index of that element in
    * the set. */
   constexpr std::expected<std::size_t, std::size_t> find(K const &k) const {
-    std::size_t h = hash(k);
     std::size_t probe = 0;
-    std::size_t idx = (h + probe) % _keys.size();
+    std::size_t idx = hash(k, probe);
     while (_keys[idx].has_value()) {
       if (_keys[idx].value() == k)
         return idx;
       else {
-        probe += PROBE_STEP;
-        idx = (h + probe) % _keys.size();
+        probe += HASH_PROBE_STEP;
+        idx = hash(k, probe);
       }
     }
     return std::unexpected(idx);
@@ -323,7 +452,10 @@ private:
       std::vector<std::optional<K>>(4, std::nullopt);
 };
 
-template <typename K, typename V, typename Hasher = std::hash<K>>
+static_assert(std::is_default_constructible_v<Set<size_t>>);
+static_assert(std::is_copy_constructible_v<Set<size_t>>);
+
+template <typename K, typename V, typename Hasher = BasicHasher>
   requires(std::is_invocable_r_v<std::size_t, Hasher, K>)
 struct Map {
   /** @brief Inserts the value into the table with the given key. Requires that
@@ -331,7 +463,14 @@ struct Map {
   template <typename U, typename S> constexpr void insert(U &&u, S &&s) {
     maybe_rehash();
     std::size_t idx = find_open(u);
-    _table[idx].emplace(std::forward<U>(u), std::forward<S>(s));
+    Pair<K, V> p{std::forward<U>(u), std::forward<S>(s)};
+    _table[idx].emplace(std::move(p));
+  }
+
+  /** @brief Construct the value in-place at the given key. Requires that the
+   * key is not already present. */
+  template <typename U, typename S> constexpr void emplace(U &&u, S &&s) {
+    insert(std::forward<U>(u), std::forward<S>(s));
   }
 
   /** @brief Updates the key with the given value. Requires that the key is
@@ -444,27 +583,27 @@ struct Map {
                                           _table.end());
 
     auto it = _table.begin();
-    while (!it->has_value())
+    while ((it < _table.end()) && !it->has_value())
       it++;
     return SkippingIterator<Pair<K, V>>(std::move(it), _table.begin(),
                                         _table.end());
   }
-  constexpr SkippingIterator<const Pair<K, V>> begin() const {
+  constexpr ConstSkippingIterator<Pair<K, V>> begin() const {
     if (empty())
-      return SkippingIterator<Pair<K, V>>(_table.cend(), _table.cbegin(),
-                                          _table.cend());
+      return ConstSkippingIterator<Pair<K, V>>(_table.cend(), _table.cbegin(),
+                                               _table.cend());
 
     auto it = _table.cbegin();
-    while (!it->has_value())
+    while ((it < _table.cend()) && !it->has_value())
       it++;
-    return SkippingIterator<Pair<K, V>>(std::move(it), _table.cbegin(),
-                                        _table.cend());
+    return ConstSkippingIterator<Pair<K, V>>(std::move(it), _table.cbegin(),
+                                             _table.cend());
   }
 
   constexpr SkippingIterator<Pair<K, V>> end() {
     return {_table.end(), _table.begin(), _table.end()};
   }
-  constexpr SkippingIterator<const Pair<K, V>> end() const {
+  constexpr ConstSkippingIterator<Pair<K, V>> end() const {
     return {_table.cend(), _table.cbegin(), _table.cend()};
   }
 
@@ -552,12 +691,6 @@ private:
       std::vector<std::optional<Pair<K, V>>>(4, std::nullopt);
 };
 
-struct BasicHasher {
-  constexpr std::size_t operator()(size_t const s) { return s; }
-
-  constexpr std::size_t operator()(char const c) { return c; }
-};
-
 template <typename T>
 constexpr std::optional<size_t> index_of(std::vector<T> const &v, T const &t) {
   size_t idx = 0;
@@ -582,6 +715,12 @@ constexpr std::optional<size_t> index_of(std::vector<T> const &v, T const &t,
       idx++;
 
   return std::nullopt;
+}
+
+// https://stackoverflow.com/questions/5889238/why-is-xor-the-default-way-to-combine-hashes
+constexpr std::size_t hash_combine(std::size_t const h1,
+                                   std::size_t const h2) noexcept {
+  return h1 ^ (h2 + 0x517cc1b727220a95 + (h1 << 6) + (h1 >> 2));
 }
 
 /*

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "tools.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <flat_set>
@@ -68,8 +69,11 @@ struct Rule : RuleTypes {
   using RuleTypes::variant;
 
   std::optional<bool> nullable = std::nullopt;
-  std::optional<std::flat_set<size_t>> firstpos = std::nullopt;
-  std::optional<std::flat_set<size_t>> lastpos = std::nullopt;
+
+  std::optional<Methods::Set<size_t>> firstpos = std::nullopt;
+  std::optional<Methods::Set<size_t>> lastpos = std::nullopt;
+
+  bool solved = false;
 
   template <typename Alt> [[nodiscard]] constexpr bool is() {
     return std::holds_alternative<Alt>(*this);
