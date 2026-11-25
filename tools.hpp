@@ -10,6 +10,7 @@
 #include <iterator>
 #include <optional>
 #include <ranges>
+#include <source_location>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
@@ -67,13 +68,12 @@ concept IsEqComparable = requires(T t1, T t2) { t1 == t2; };
  * std::optional<T>, skipping over any empty indices upon increment/decrement.
  */
 template <typename T> struct SkippingIterator {
-
   // Required to hold onto start/end iterators so we can safely deref the vec
   // iterator to check optional engagement
-  constexpr SkippingIterator(
-      std::vector<std::optional<T>>::iterator &&it,
-      std::vector<std::optional<T>>::iterator const &start_it,
-      std::vector<std::optional<T>>::iterator const &end_it)
+  using Iter = std::vector<std::optional<T>>::iterator;
+
+  constexpr SkippingIterator(Iter &&it, Iter const &start_it,
+                             Iter const &end_it)
       : _it(std::move(it)), _start_it(start_it), _end_it(end_it) {}
 
   constexpr SkippingIterator &operator+=(int const amt) {
@@ -110,18 +110,26 @@ template <typename T> struct SkippingIterator {
   /* required by indirectly_readable */
   using value_type = T;
   constexpr auto &&operator*(this auto &&self) {
-    return std::forward_like<decltype(self)>(self._it)->value();
+    static constexpr std::string_view loc_str = std::define_static_string(
+        std::meta::display_string_of(^^decltype(self)) +
+        std::string(" dereference caused empty optional access"));
+
+    try {
+      return std::forward_like<decltype(self)>(self._it)->value();
+    } catch (std::bad_optional_access) {
+      throw std::runtime_error(std::string(loc_str));
+    }
   }
 
   /* required by WeakEqualityComparable (expositional concept, required I is
    * equality comparable with itself) */
-  [[nodiscard]] bool operator==(SkippingIterator const &o) const {
+  [[nodiscard]] constexpr bool operator==(SkippingIterator const &o) const {
     return _it == o._it;
   }
-  [[nodiscard]] bool operator!=(SkippingIterator const &o) const {
+  [[nodiscard]] constexpr bool operator!=(SkippingIterator const &o) const {
     return _it != o._it;
   }
-  [[nodiscard]] std::weak_ordering
+  [[nodiscard]] std::weak_ordering constexpr
   operator<=>(SkippingIterator const &o) const {
     return _it <=> o._it;
   }
@@ -152,13 +160,13 @@ private:
     return (_it < _end_it);
   }
 
-  const std::vector<std::optional<T>>::iterator _start_it;
-  const std::vector<std::optional<T>>::iterator _end_it;
-  std::vector<std::optional<T>>::iterator _it;
+  const Iter _start_it;
+  const Iter _end_it;
+  Iter _it;
 };
 
-template <typename K>
-  requires(Hashable<K> && IsEqComparable<K>)
+template <typename K, typename Hasher = std::hash<K>>
+  requires(std::is_invocable_r_v<std::size_t, Hasher, K>)
 struct Set {
   /** @brief Insert the key into the set if not already present. Returns boolean
    * indicating whether the key was added to the set. */
@@ -176,7 +184,7 @@ struct Set {
 
   /** @brief Insert a range of values into the set, doing nothing for any values
    * already present. */
-  constexpr void insert_range(std::ranges::input_range auto &&r) {
+  constexpr void insert_range(std::ranges::range auto &&r) {
     for (auto &&e : std::forward<decltype(r)>(r)) {
       insert(std::forward<decltype(e)>(e));
     }
@@ -227,9 +235,18 @@ struct Set {
       it++;
     return SkippingIterator<K>(std::move(it), _keys.begin(), _keys.end());
   }
+  constexpr SkippingIterator<const K> begin() const {
+    auto it = _keys.cbegin();
+    while (!it->has_value())
+      it++;
+    return SkippingIterator<K>(std::move(it), _keys.cbegin(), _keys.cend());
+  }
 
   constexpr SkippingIterator<K> end() {
     return SkippingIterator<K>(_keys.end(), _keys.begin(), _keys.end());
+  }
+  constexpr SkippingIterator<const K> end() const {
+    return SkippingIterator<K>(_keys.cend(), _keys.cbegin(), _keys.cend());
   }
 
 private:
@@ -249,7 +266,7 @@ private:
 
   /** @brief Calculate the hash for the given key. */
   constexpr std::size_t hash(K const &k) const {
-    return std::hash<K>{}(k) % _keys.size();
+    return Hasher{}(k) % _keys.size();
   }
 
   /** @brief Find the first open slot for the given key. */
@@ -306,41 +323,42 @@ private:
       std::vector<std::optional<K>>(4, std::nullopt);
 };
 
-template <typename K, typename V>
-  requires(Hashable<K> && IsEqComparable<K>)
+template <typename K, typename V, typename Hasher = std::hash<K>>
+  requires(std::is_invocable_r_v<std::size_t, Hasher, K>)
 struct Map {
   /** @brief Inserts the value into the table with the given key. Requires that
    * the key is not already present. */
-  constexpr void insert(K &&k, V &&v) {
+  template <typename U, typename S> constexpr void insert(U &&u, S &&s) {
     maybe_rehash();
-    std::size_t idx = find_open(k);
-    _table[idx].emplace(std::move(k), std::move(v));
+    std::size_t idx = find_open(u);
+    _table[idx].emplace(std::forward<U>(u), std::forward<S>(s));
   }
 
   /** @brief Updates the key with the given value. Requires that the key is
    * present in the table, throwing if not. */
-  constexpr void update(K const &k, V &&v) {
+  template <typename S> constexpr void update(K const &k, S &&s) {
     std::optional<std::size_t> idx = find(k);
     if (!idx.has_value())
       throw std::invalid_argument("Key not in table");
-    _table[idx].value().second = std::move(v);
+    _table[idx].value().second = std::forward<S>(s);
   }
 
   /** @brief Either updates or inserts the value in the table according to
    * whether the key was already present or not. Returns boolean indicating
    * whether the key was inserted. */
-  template <typename U> constexpr bool insert_or_update(U &&u, V &&v) {
+  template <typename U, typename S>
+  constexpr bool insert_or_update(U &&u, S &&s) {
     auto pos = find(u);
     if (!pos.has_value()) {
       std::size_t idx = pos.error();
       if (maybe_rehash())
         idx = find_open(u);
 
-      _table[idx].emplace(std::forward<U>(u), std::move(v));
+      _table[idx].emplace(std::forward<U>(u), std::forward<S>(s));
       return true;
     } else {
       std::size_t idx = pos.value();
-      _table[idx].value().second = std::move(v);
+      _table[idx].value().second = std::forward<S>(s);
       return false;
     }
     std::unreachable();
@@ -351,8 +369,8 @@ struct Map {
    * indicating whether the value was added to the table. */
   template <typename U, typename W> constexpr bool try_insert(U &&u, W &&w) {
     auto pos = find(u);
-    if (!u.has_value()) {
-      std::size_t idx = u.error();
+    if (!pos.has_value()) {
+      std::size_t idx = pos.error();
 
       if (maybe_rehash())
         idx = find_open(u);
@@ -370,7 +388,7 @@ struct Map {
     auto pos = find(k);
     if (pos.has_value()) {
       std::size_t idx = pos.value();
-      _table[idx].reset();
+      _table[idx] = std::nullopt;
       _elements--;
       _load_factor =
           static_cast<double>(_elements) / static_cast<double>(_table.size());
@@ -421,11 +439,33 @@ struct Map {
   constexpr bool empty() const noexcept { return _elements == 0; }
 
   constexpr SkippingIterator<Pair<K, V>> begin() {
-    return {_table.begin(), _table.begin(), _table.end()};
+    if (empty())
+      return SkippingIterator<Pair<K, V>>(_table.end(), _table.begin(),
+                                          _table.end());
+
+    auto it = _table.begin();
+    while (!it->has_value())
+      it++;
+    return SkippingIterator<Pair<K, V>>(std::move(it), _table.begin(),
+                                        _table.end());
+  }
+  constexpr SkippingIterator<const Pair<K, V>> begin() const {
+    if (empty())
+      return SkippingIterator<Pair<K, V>>(_table.cend(), _table.cbegin(),
+                                          _table.cend());
+
+    auto it = _table.cbegin();
+    while (!it->has_value())
+      it++;
+    return SkippingIterator<Pair<K, V>>(std::move(it), _table.cbegin(),
+                                        _table.cend());
   }
 
   constexpr SkippingIterator<Pair<K, V>> end() {
     return {_table.end(), _table.begin(), _table.end()};
+  }
+  constexpr SkippingIterator<const Pair<K, V>> end() const {
+    return {_table.cend(), _table.cbegin(), _table.cend()};
   }
 
 private:
@@ -445,7 +485,7 @@ private:
 
   /** @brief Calculates the hash for the given key. */
   constexpr std::size_t hash(K const &k) const {
-    return std::hash<K>{}(k) % _table.size();
+    return Hasher{}(k) % _table.size();
   }
 
   /** @brief Finds the first open slot for the given key. */
@@ -466,12 +506,15 @@ private:
 
     _load_factor /= 2.0;
 
-    for (auto &&e : std::move(tmp_table)) {
+    size_t elem = 0;
+    for (std::optional<Pair<K, V>> e : std::move(tmp_table)) {
       if (e.has_value()) {
         std::size_t idx = find_open(e.value().first);
-        _table[idx] = std::move(e);
+        _table[idx].emplace(std::move(e.value()));
+        elem++;
       }
     }
+    _elements = elem;
   }
 
   /** @brief Find the given key, or the first open slot at which it could be
@@ -494,6 +537,8 @@ private:
     return std::unexpected(idx);
   }
 
+  static constexpr bool AUDIT = true;
+
   /// @brief The step size used for linear probing
   static constexpr std::size_t PROBE_STEP = 1;
 
@@ -505,6 +550,12 @@ private:
 
   std::vector<std::optional<Pair<K, V>>> _table =
       std::vector<std::optional<Pair<K, V>>>(4, std::nullopt);
+};
+
+struct BasicHasher {
+  constexpr std::size_t operator()(size_t const s) { return s; }
+
+  constexpr std::size_t operator()(char const c) { return c; }
 };
 
 template <typename T>

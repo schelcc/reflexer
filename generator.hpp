@@ -9,6 +9,7 @@
 #include <flat_map>
 #include <flat_set>
 #include <meta>
+#include <optional>
 #include <queue>
 #include <set>
 #include <stdexcept>
@@ -101,7 +102,6 @@ struct DFA {
 struct DFAView {
   std::span<const TransitionMap> transitions;
   std::span<const Methods::Pair<size_t, size_t>> accepting_states;
-  std::string_view pattern{};
 };
 
 }; // namespace Reflexer::Generator
@@ -116,7 +116,11 @@ struct ParsingContext {
   int pos_cnt = 0;
 };
 
-consteval DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
+// Temporary switch so that I can make swap things to constexpr/consteval as
+// needed
+#define maybe_constexpr consteval
+
+maybe_constexpr DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
   DFA dfa{};
 
   // The amount of information in DFAState objects is not necessary after
@@ -140,25 +144,51 @@ consteval DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
 
     const size_t state_idx = Methods::index_of(state_map, state).value();
 
-    std::flat_map<char, std::flat_set<size_t>> char_to_pos_set{};
+    // std::flat_map<char, std::flat_set<size_t>> char_to_pos_set{};
+    Methods::Map<char, Methods::Set<size_t, Methods::BasicHasher>,
+                 Methods::BasicHasher>
+        char_to_pos_set{};
 
     // Group all positions in this state by their corresponding character
     for (size_t pos : state.positions) {
-      char c = ctx.pos_map.at(pos);
-      char_to_pos_set.try_emplace(ctx.pos_map.at(pos));
-      char_to_pos_set.at(c).emplace(pos);
+      const char c = ctx.pos_map.at(pos);
+
+      bool inserted = char_to_pos_set.try_insert(
+          c, Methods::Set<size_t, Methods::BasicHasher>());
+
+      char_to_pos_set.at_throwing(c).insert(pos);
     }
 
-    auto endmark_it = char_to_pos_set.find(END_CHAR);
-    if (endmark_it != char_to_pos_set.end()) {
-      // Intuitively this should hold but I don't yet know why. But I
-      // rely on it for the next step so protect it.
-      dfa.accepting_states.emplace_back(
-          state_idx, ctx.end_marker_map.at(*endmark_it->second.begin()));
-      char_to_pos_set.erase(END_CHAR);
+    if (char_to_pos_set.empty() && (char_to_pos_set.size() > 0))
+      throw std::runtime_error(
+          "char_to_pos_set says it's empty, but has more elements than 0");
+
+    if (char_to_pos_set.contains(END_CHAR)) {
+      // I need to figure out what the hell I was trying to do here in the first
+      // place
+      auto &end_char_pos_set = char_to_pos_set.at_throwing(END_CHAR);
+      const size_t acc_idx = *end_char_pos_set.begin();
+      dfa.accepting_states.emplace_back(state_idx,
+                                        ctx.end_marker_map.at(acc_idx));
+      char_to_pos_set.remove(END_CHAR);
     }
 
-    for (auto [c, positions] : char_to_pos_set) {
+    if (char_to_pos_set.empty() && (char_to_pos_set.size() > 0))
+      throw std::runtime_error(
+          "char_to_pos_set says it's empty, but has more elements than 0");
+
+    // auto endmark_it = char_to_pos_set.find(END_CHAR);
+    // if (endmark_it != char_to_pos_set.end()) {
+    //   // Intuitively this should hold but I don't yet know why. But I
+    //   // rely on it for the next step so protect it.
+    //   dfa.accepting_states.emplace_back(
+    //       state_idx, ctx.end_marker_map.at(*endmark_it->second.begin()));
+    //   char_to_pos_set.erase(END_CHAR);
+    // }
+
+    // for (auto [c, positions] : char_to_pos_set) {
+    for (auto it = char_to_pos_set.begin(); it < char_to_pos_set.end(); it++) {
+      auto [c, positions] = *it;
       DFAState new_state{};
 
       // TODO : This winds up incurring a CRAZY number of operations
@@ -193,16 +223,16 @@ consteval DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
   return dfa;
 }
 
-consteval Rules::Rule &SolveTree(std::vector<Rules::Rule> &rules,
-                                 PositionSet &followpos,
-                                 size_t const root_ptr) {
+maybe_constexpr Rules::Rule &SolveTree(std::vector<Rules::Rule> &rules,
+                                       PositionSet &followpos,
+                                       size_t const root_ptr) {
   struct Vis {
     Rules::Rule &enclosing_rule;
 
     std::vector<Rules::Rule> &rules;
     PositionSet &followpos;
 
-    consteval void operator()(Rules::Union &r) {
+    maybe_constexpr void operator()(Rules::Union &r) {
       enclosing_rule.nullable = false;
       enclosing_rule.firstpos.emplace();
       enclosing_rule.lastpos.emplace();
@@ -215,7 +245,7 @@ consteval Rules::Rule &SolveTree(std::vector<Rules::Rule> &rules,
         enclosing_rule.lastpos->insert_range(*child_rule.lastpos);
       }
     }
-    consteval void operator()(Rules::Concat &r) {
+    maybe_constexpr void operator()(Rules::Concat &r) {
 
       assert(r.left_child.has_value() && r.right_child.has_value());
 
@@ -241,7 +271,7 @@ consteval Rules::Rule &SolveTree(std::vector<Rules::Rule> &rules,
       for (size_t i : *left.lastpos)
         followpos.at(i).insert_range(*right.firstpos);
     }
-    consteval void operator()(Rules::Repeat &r) {
+    maybe_constexpr void operator()(Rules::Repeat &r) {
       // For now, only going to handle kleene (min 0, max null)
       assert(r.child.has_value() && !r.max_repeat.has_value());
 
@@ -257,22 +287,22 @@ consteval Rules::Rule &SolveTree(std::vector<Rules::Rule> &rules,
       for (size_t i : *child.lastpos)
         followpos.at(i).insert_range(*enclosing_rule.firstpos);
     }
-    consteval void operator()(Rules::Char &r) {
+    maybe_constexpr void operator()(Rules::Char &r) {
       enclosing_rule.nullable = false;
       enclosing_rule.firstpos = {r.pos};
       enclosing_rule.lastpos = {r.pos};
     }
-    consteval void operator()(Rules::Any &r) {
+    maybe_constexpr void operator()(Rules::Any &r) {
       enclosing_rule.nullable = false;
       enclosing_rule.firstpos = {r.pos};
       enclosing_rule.lastpos = {r.pos};
     }
-    consteval void operator()(Rules::EmptyPos &r) {
+    maybe_constexpr void operator()(Rules::EmptyPos &r) {
       enclosing_rule.nullable = true;
       enclosing_rule.firstpos.emplace();
       enclosing_rule.lastpos.emplace();
     }
-    consteval void operator()(Rules::EndMarker &r) {
+    maybe_constexpr void operator()(Rules::EndMarker &r) {
       enclosing_rule.nullable = false;
       enclosing_rule.firstpos = {r.pos};
       enclosing_rule.lastpos = {r.pos};
@@ -289,8 +319,9 @@ struct CharRes {
   bool escaped;
 };
 
-consteval CharRes ProcChar(std::string_view::const_iterator const &s_it,
-                           std::string_view::const_iterator const &s_end) {
+maybe_constexpr CharRes
+ProcChar(std::string_view::const_iterator const &s_it,
+         std::string_view::const_iterator const &s_end) {
   // Reads current
   if (s_it >= s_end)
     throw std::invalid_argument("Tried to process char past the end of input");
@@ -316,18 +347,18 @@ consteval CharRes ProcChar(std::string_view::const_iterator const &s_it,
   }
 }
 
-consteval CharRes ProcAdvance(std::string_view::const_iterator &s_it,
-                              std::string_view::const_iterator const &s_end) {
+maybe_constexpr CharRes
+ProcAdvance(std::string_view::const_iterator &s_it,
+            std::string_view::const_iterator const &s_end) {
   // Reads current, advances just after current
   CharRes res = ProcChar(s_it, s_end);
   s_it += (1 + res.escaped);
   return res;
 }
 
-consteval size_t ParseSubExpr(ParsingContext &ctx,
-                              std::string_view::const_iterator &s_it,
-                              std::string_view::const_iterator const &s_end,
-                              int group_depth = 0) {
+maybe_constexpr size_t ParseSubExpr(
+    ParsingContext &ctx, std::string_view::const_iterator &s_it,
+    std::string_view::const_iterator const &s_end, int group_depth = 0) {
   Methods::Deque<size_t> complete{};
 
   // Procedure to bottom-to-top concatenate rules, leaving just one rule on the
@@ -571,7 +602,7 @@ consteval size_t ParseSubExpr(ParsingContext &ctx,
   return complete.back();
 }
 
-consteval Methods::Pair<size_t, ParsingContext>
+maybe_constexpr Methods::Pair<size_t, ParsingContext>
 ParseExpr(std::string_view const s) {
   ParsingContext ctx{};
   auto s_it = s.cbegin();
