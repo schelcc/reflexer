@@ -1,15 +1,19 @@
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <format>
 #include <functional>
 #include <iterator>
 #include <meta>
+#include <optional>
 #include <print>
 #include <ranges>
+#include <string>
+#include <string_view>
 
-#include "generator.hpp"
-#include "rules.hpp"
-#include "tools.hpp"
+#include <reflexer/generator.hpp>
+#include <reflexer/rules.hpp>
+#include <reflexer/tools.hpp>
 
 using Pattern = std::string_view;
 struct Language {

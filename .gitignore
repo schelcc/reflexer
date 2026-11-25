@@ -2,3 +2,7 @@
 *~
 .*
 *.out
+
+# build trees
+build/
+build-*/

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <compare>
 #include <concepts>
@@ -10,10 +11,13 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <meta>
 #include <optional>
 #include <ranges>
 #include <source_location>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
