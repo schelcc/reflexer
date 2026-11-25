@@ -6,3 +6,6 @@
 # build trees
 build/
 build-*/
+
+# generated at the project root by the compile_commands target
+compile_commands.json

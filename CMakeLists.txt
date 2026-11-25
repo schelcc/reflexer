@@ -2,6 +2,22 @@ cmake_minimum_required(VERSION 3.30)
 
 project(Reflexer VERSION 0.1.0 LANGUAGES CXX)
 
+if(PROJECT_IS_TOP_LEVEL)
+  # Generate compile_commands.json in the build tree...
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+  # ...and keep a copy at the project root for tooling that looks there.
+  if(NOT CMAKE_BINARY_DIR STREQUAL CMAKE_SOURCE_DIR)
+    add_custom_target(
+      compile_commands ALL
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${CMAKE_CURRENT_BINARY_DIR}/compile_commands.json"
+              "${CMAKE_CURRENT_SOURCE_DIR}/compile_commands.json"
+      COMMENT "Copying compile_commands.json to project root"
+      VERBATIM)
+  endif()
+endif()
+
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
