@@ -12,8 +12,10 @@
 #include <string_view>
 
 #include <reflexer/generator.hpp>
+#include <reflexer/iter.hpp>
+#include <reflexer/map.hpp>
 #include <reflexer/rules.hpp>
-#include <reflexer/tools.hpp>
+#include <reflexer/set.hpp>
 
 using Pattern = std::string_view;
 struct Language {
@@ -87,7 +89,7 @@ struct StupidHasher {
 
 int main(int argc, char *argv[]) {
   using namespace Reflexer::Generator;
-  using namespace Reflexer::Methods;
+  using namespace Reflexer;
 
   // using Iter = SkippingIterator<size_t>;
   // static_assert(std::semiregular<Iter>);

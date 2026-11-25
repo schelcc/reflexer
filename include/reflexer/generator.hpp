@@ -20,8 +20,12 @@
 #include <variant>
 #include <vector>
 
+#include "deque.hpp"
+#include "hashing.hpp"
+#include "map.hpp"
+#include "pair.hpp"
 #include "rules.hpp"
-#include "tools.hpp"
+#include "set.hpp"
 
 namespace Reflexer::Generator {
 
@@ -29,7 +33,7 @@ namespace Reflexer::Generator {
 using TransitionMap = std::array<int, 128>;
 
 /// @brief Maps positions in the tree to positions which can follow
-using PositionSet = std::vector<Methods::Set<size_t, Methods::BasicHasher>>;
+using PositionSet = std::vector<Set<size_t, BasicHasher>>;
 
 /// @brief Maps position index to the character in the regex it represents
 using PositionMap = std::vector<char>;
@@ -92,22 +96,22 @@ consteval std::bitset<128> CtrlCharMask() {
  * Later improvement by selecting a different hashing approach would eliminate
  * need for both string and an ordered set. */
 struct DFAState {
-  Methods::Set<size_t> positions{};
+  Set<size_t> positions{};
 
   constexpr DFAState() = default;
-  constexpr DFAState(Methods::Set<size_t> const &p) : positions(p) {}
+  constexpr DFAState(Set<size_t> const &p) : positions(p) {}
 
   [[nodiscard]] constexpr bool operator==(DFAState const &) const noexcept;
 };
 
 struct DFA {
   std::vector<TransitionMap> transitions;
-  std::vector<Methods::Pair<size_t, size_t>> accepting_states;
+  std::vector<Pair<size_t, size_t>> accepting_states;
 };
 
 struct DFAView {
   std::span<const TransitionMap> transitions;
-  std::span<const Methods::Pair<size_t, size_t>> accepting_states;
+  std::span<const Pair<size_t, size_t>> accepting_states;
 };
 
 }; // namespace Reflexer::Generator
@@ -116,7 +120,7 @@ namespace Reflexer::Generator {
 
 struct ParsingContext {
   std::vector<Rules::Rule> rules{};
-  std::vector<Methods::Set<size_t, Methods::BasicHasher>> pos_set{};
+  std::vector<Set<size_t, BasicHasher>> pos_set{};
   std::vector<char> pos_map{};
   std::flat_map<size_t, size_t> end_marker_map{};
   int pos_cnt = 0;
@@ -130,7 +134,7 @@ struct DFAStateHasher {
   constexpr std::size_t operator()(DFAState const &state) {
     std::size_t hash = 0;
     for (size_t const pos : state.positions)
-      hash = Methods::hash_combine(hash, pos);
+      hash = hash_combine(hash, pos);
     return hash;
   }
 };
@@ -146,7 +150,7 @@ maybe_constexpr DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
   // construction, so maintain a temporary mapping of DFAStates to transition
   // indices
   // std::vector<DFAState> state_map{};
-  Methods::Map<DFAState, size_t, DFAStateHasher> state_map{};
+  Map<DFAState, size_t, DFAStateHasher> state_map{};
 
   std::vector<DFAState> to_visit{};
 
@@ -164,8 +168,8 @@ maybe_constexpr DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
 
     const size_t state_idx = state_map.at_throwing(state);
 
-    Methods::Map<char, Methods::Set<size_t, Methods::BasicHasher>,
-                 Methods::BasicHasher>
+    Map<char, Set<size_t, BasicHasher>,
+                 BasicHasher>
         char_to_pos_set{};
 
     // Group all positions in this state by their corresponding character
@@ -173,7 +177,7 @@ maybe_constexpr DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
       const char c = ctx.pos_map.at(pos);
 
       bool inserted = char_to_pos_set.try_insert(
-          c, Methods::Set<size_t, Methods::BasicHasher>());
+          c, Set<size_t, BasicHasher>());
 
       char_to_pos_set.at_throwing(c).insert(pos);
     }
@@ -384,7 +388,7 @@ ProcAdvance(std::string_view::const_iterator &s_it,
 maybe_constexpr size_t ParseSubExpr(
     ParsingContext &ctx, std::string_view::const_iterator &s_it,
     std::string_view::const_iterator const &s_end, int group_depth = 0) {
-  Methods::Deque<size_t> complete{};
+  Deque<size_t> complete{};
 
   // Procedure to bottom-to-top concatenate rules, leaving just one rule on the
   // complete stack
@@ -627,7 +631,7 @@ maybe_constexpr size_t ParseSubExpr(
   return complete.back();
 }
 
-maybe_constexpr Methods::Pair<size_t, ParsingContext>
+maybe_constexpr Pair<size_t, ParsingContext>
 ParseExpr(std::string_view const s) {
   ParsingContext ctx{};
   auto s_it = s.cbegin();

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "tools.hpp"
+#include "set.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <flat_set>
@@ -72,8 +72,8 @@ struct Rule : RuleTypes {
 
   std::optional<bool> nullable = std::nullopt;
 
-  std::optional<Methods::Set<size_t>> firstpos = std::nullopt;
-  std::optional<Methods::Set<size_t>> lastpos = std::nullopt;
+  std::optional<Set<size_t>> firstpos = std::nullopt;
+  std::optional<Set<size_t>> lastpos = std::nullopt;
 
   bool solved = false;
 
