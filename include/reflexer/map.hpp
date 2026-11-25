@@ -182,17 +182,21 @@ private:
   }
 
   /** @brief Calculates the hash for the given key. */
-  constexpr std::size_t hash(K const &k) const {
-    return Hasher{}(k) % _table.size();
+  constexpr std::size_t hash(K const &k, std::size_t probe) const {
+    for (std::size_t p = 1; p < HASH_PROBE_POWER; p++)
+      probe *= probe;
+
+    return (Hasher{}(k) + probe) % _table.size();
   }
 
   /** @brief Finds the first open slot for the given key. */
   constexpr std::size_t find_open(K const &k) const {
-    std::size_t h = hash(k);
     std::size_t probe = 0;
-    while (_table[(h + probe) % _table.size()].has_value())
-      probe += PROBE_STEP;
-    return (h + probe) % _table.size();
+
+    while (_table[hash(k, probe)].has_value())
+      probe += HASH_PROBE_STEP;
+
+    return hash(k, probe);
   }
 
   /** @brief Resize and rehash the table. Invalidates all previous indices. */
@@ -201,18 +205,11 @@ private:
 
     _table = std::vector<std::optional<Pair<K, V>>>(tmp_table.size() * 2,
                                                     std::nullopt);
-
     _load_factor /= 2.0;
 
-    size_t elem = 0;
-    for (std::optional<Pair<K, V>> e : std::move(tmp_table)) {
-      if (e.has_value()) {
-        std::size_t idx = find_open(e.value().first);
-        _table[idx].emplace(std::move(e.value()));
-        elem++;
-      }
-    }
-    _elements = elem;
+    for (auto &&k : std::move(tmp_table))
+      if (k.has_value())
+        _table[find_open(k.value().first)].emplace(std::move(k.value()));
   }
 
   /** @brief Find the given key, or the first open slot at which it could be
@@ -221,15 +218,14 @@ private:
    * key could be placed, otherwise it represents the index of that element in
    * the table. */
   constexpr std::expected<std::size_t, std::size_t> find(K const &k) const {
-    std::size_t h = hash(k);
     std::size_t probe = 0;
-    std::size_t idx = (h + probe) % _table.size();
+    std::size_t idx = hash(k, probe);
     while (_table[idx].has_value()) {
       if (_table[idx].value().first == k)
         return idx;
       else {
-        probe += PROBE_STEP;
-        idx = (h + probe) % _table.size();
+        probe += HASH_PROBE_STEP;
+        idx = hash(k, probe);
       }
     }
     return std::unexpected(idx);
