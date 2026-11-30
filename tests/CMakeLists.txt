@@ -13,9 +13,16 @@ if(NOT Catch2_FOUND)
   list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 endif()
 
-add_executable(reflexer_tests test_reflexer.cpp)
+add_executable(reflexer_tests test_reflexer.cpp test_set.cpp test_map.cpp)
 target_link_libraries(reflexer_tests PRIVATE Reflexer::reflexer
                                               Catch2::Catch2WithMain)
 
+# The statistics test needs containers built with instrumentation enabled.
+add_executable(reflexer_hash_stats_tests test_hash_stats.cpp)
+target_link_libraries(reflexer_hash_stats_tests PRIVATE Reflexer::reflexer
+                                                          Catch2::Catch2WithMain)
+target_compile_definitions(reflexer_hash_stats_tests PRIVATE TRACK_HASH_STATS)
+
 include(Catch)
 catch_discover_tests(reflexer_tests)
+catch_discover_tests(reflexer_hash_stats_tests TEST_PREFIX "hash-stats.")

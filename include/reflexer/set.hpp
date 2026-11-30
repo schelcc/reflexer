@@ -15,8 +15,17 @@
 
 namespace Reflexer {
 
-template <typename K, typename Hasher = BasicHasher>
-  requires(std::is_invocable_r_v<std::size_t, Hasher, K>)
+/** @brief A basic open-addressed set usable at compile time.
+ *
+ * @tparam K The set's type
+ * @tparam Hasher The hashing method used. Satisfies `IsHasher<K>` concept.
+ * @tparam ProbeMethod The probing method used. Satisfies `IsProbe` concept.
+ */
+template <typename K, typename Hasher = BasicHasher,
+          typename ProbeMethod = LinearProbe<1>>
+  requires(IsHasher<Hasher, K> && IsProbeMethod<ProbeMethod> &&
+           std::is_nothrow_move_assignable_v<K> &&
+           std::is_nothrow_move_constructible_v<K>)
 struct Set {
   /** @brief Insert the key into the set if not already present. Returns boolean
    * indicating whether the key was added to the set. */
@@ -80,6 +89,13 @@ struct Set {
   /** @brief Determine the current load factor of the set. */
   constexpr double load_factor() const noexcept { return _load_factor; }
 
+#ifdef TRACK_HASH_STATS
+  /** @brief Return the hashing statistics collected so far. */
+  [[nodiscard]] constexpr HashStats const &stats() const noexcept {
+    return _stats;
+  }
+#endif
+
   constexpr SkippingIterator<K> begin() {
     auto it = _keys.begin();
     while ((it < _keys.end()) && !it->has_value())
@@ -112,6 +128,62 @@ struct Set {
   }
 
 private:
+  /** @brief Calculate the index for the given element with the given probe
+   * offset. */
+  constexpr std::size_t probed_hash(std::size_t const hash,
+                                    std::size_t const probe) const noexcept {
+    return ProbeMethod{}(hash, probe, _keys.size());
+  }
+
+  /** @brief Find the given key, or the first open slot at which it could be
+   * placed. Returns an expected which contains an index in both states. If the
+   * expected is in the error state, the index represents the place at which the
+   * key could be placed, otherwise it represents the index of that element in
+   * the set. */
+  constexpr std::expected<std::size_t, std::size_t> find(K const &k) const {
+    std::size_t const hash = Hasher{}(k);
+    std::size_t probe = 0;
+    std::size_t idx = probed_hash(hash, probe);
+
+#ifdef TRACK_HASH_STATS
+    bool home_collision = false;
+#endif
+
+    while (_keys[idx].has_value()) {
+      if (_keys[idx].value() == k) {
+#ifdef TRACK_HASH_STATS
+        _stats.record(probe, home_collision);
+#endif
+        return idx;
+      } else {
+#ifdef TRACK_HASH_STATS
+        if (probe == 0)
+          home_collision = true;
+#endif
+        idx = probed_hash(hash, ++probe);
+      }
+    }
+#ifdef TRACK_HASH_STATS
+    _stats.record(probe, home_collision);
+#endif
+    return std::unexpected(idx);
+  }
+
+  /** @brief Find the first open slot for the given key. */
+  constexpr std::size_t find_open(K const &k) const {
+    const std::size_t hash = Hasher{}(k);
+    std::size_t probe = 0;
+
+    while (_keys[probed_hash(hash, probe)].has_value())
+      probe++;
+
+#ifdef TRACK_HASH_STATS
+    _stats.record(probe, probe > 0);
+#endif
+
+    return probed_hash(hash, probe);
+  }
+
   /** @brief Update the number of elements and load factor, rehashing the set if
    * the load factor exceeds the configured threshold. Returns a boolean
    * indicating whether the set was rehashed. */
@@ -126,26 +198,12 @@ private:
     return false;
   }
 
-  /** @brief Calculate the hash for the given key. */
-  constexpr std::size_t hash(K const &k, std::size_t probe) const {
-    for (std::size_t p = 1; p < HASH_PROBE_POWER; p++)
-      probe *= probe;
-
-    return (Hasher{}(k) + probe) % _keys.size();
-  }
-
-  /** @brief Find the first open slot for the given key. */
-  constexpr std::size_t find_open(K const &k) const {
-    std::size_t probe = 0;
-
-    while (_keys[hash(k, probe)].has_value())
-      probe += HASH_PROBE_STEP;
-
-    return hash(k, probe);
-  }
-
   /** @brief Resize and rehash the table. Invalidates all previous indices. */
   constexpr void rehash() {
+#ifdef TRACK_HASH_STATS
+    ++_stats.times_rehashed;
+#endif
+
     auto tmp_keys = std::move(_keys);
 
     _keys = std::vector<std::optional<K>>(tmp_keys.size() * 2, std::nullopt);
@@ -156,30 +214,9 @@ private:
         _keys[find_open(k.value())].emplace(std::move(k.value()));
   }
 
-  /** @brief Find the given key, or the first open slot at which it could be
-   * placed. Returns an expected which contains an index in both states. If the
-   * expected is in the error state, the index represents the place at which the
-   * key could be placed, otherwise it represents the index of that element in
-   * the set. */
-  constexpr std::expected<std::size_t, std::size_t> find(K const &k) const {
-    std::size_t probe = 0;
-    std::size_t idx = hash(k, probe);
-    while (_keys[idx].has_value()) {
-      if (_keys[idx].value() == k)
-        return idx;
-      else {
-        probe += HASH_PROBE_STEP;
-        idx = hash(k, probe);
-      }
-    }
-    return std::unexpected(idx);
-  }
-
-  /// @brief The step size used for linear probing
-  static constexpr std::size_t PROBE_STEP = 1;
-
-  /// @brief The load factor at or after which to rehash
-  static constexpr double LOAD_FACTOR_THRESH = 0.75;
+#ifdef TRACK_HASH_STATS
+  mutable HashStats _stats{};
+#endif
 
   std::size_t _elements = 0;
   double _load_factor = 0;

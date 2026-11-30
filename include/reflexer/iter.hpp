@@ -2,11 +2,13 @@
 
 #include <compare>
 #include <cstddef>
+#include <memory>
 #include <meta>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 

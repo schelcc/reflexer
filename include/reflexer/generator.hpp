@@ -33,7 +33,7 @@ namespace Reflexer::Generator {
 using TransitionMap = std::array<int, 128>;
 
 /// @brief Maps positions in the tree to positions which can follow
-using PositionSet = std::vector<Set<size_t, BasicHasher>>;
+using PositionSet = std::vector<Set<size_t, BasicHasher, QuadraticProbe>>;
 
 /// @brief Maps position index to the character in the regex it represents
 using PositionMap = std::vector<char>;
@@ -96,10 +96,11 @@ consteval std::bitset<128> CtrlCharMask() {
  * Later improvement by selecting a different hashing approach would eliminate
  * need for both string and an ordered set. */
 struct DFAState {
-  Set<size_t> positions{};
+  Set<size_t, BasicHasher, QuadraticProbe> positions{};
 
   constexpr DFAState() = default;
-  constexpr DFAState(Set<size_t> const &p) : positions(p) {}
+  constexpr DFAState(Set<size_t, BasicHasher, QuadraticProbe> const &p)
+      : positions(p) {}
 
   [[nodiscard]] constexpr bool operator==(DFAState const &) const noexcept;
 };
@@ -120,7 +121,7 @@ namespace Reflexer::Generator {
 
 struct ParsingContext {
   std::vector<Rules::Rule> rules{};
-  std::vector<Set<size_t, BasicHasher>> pos_set{};
+  std::vector<Set<size_t, BasicHasher, QuadraticProbe>> pos_set{};
   std::vector<char> pos_map{};
   std::flat_map<size_t, size_t> end_marker_map{};
   int pos_cnt = 0;
@@ -150,7 +151,7 @@ maybe_constexpr DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
   // construction, so maintain a temporary mapping of DFAStates to transition
   // indices
   // std::vector<DFAState> state_map{};
-  Map<DFAState, size_t, DFAStateHasher> state_map{};
+  Map<DFAState, size_t, DFAStateHasher, QuadraticProbe> state_map{};
 
   std::vector<DFAState> to_visit{};
 
@@ -168,16 +169,13 @@ maybe_constexpr DFA BuildDFA(ParsingContext const &ctx, size_t const root_ptr) {
 
     const size_t state_idx = state_map.at_throwing(state);
 
-    Map<char, Set<size_t, BasicHasher>,
-                 BasicHasher>
-        char_to_pos_set{};
+    Map<char, Set<size_t, BasicHasher>, BasicHasher> char_to_pos_set{};
 
     // Group all positions in this state by their corresponding character
     for (size_t pos : state.positions) {
       const char c = ctx.pos_map.at(pos);
 
-      bool inserted = char_to_pos_set.try_insert(
-          c, Set<size_t, BasicHasher>());
+      bool inserted = char_to_pos_set.try_insert(c, Set<size_t, BasicHasher>());
 
       char_to_pos_set.at_throwing(c).insert(pos);
     }

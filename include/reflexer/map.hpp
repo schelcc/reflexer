@@ -14,8 +14,18 @@
 
 namespace Reflexer {
 
-template <typename K, typename V, typename Hasher = BasicHasher>
-  requires(std::is_invocable_r_v<std::size_t, Hasher, K>)
+/** @brief A basic open-addressed map usable at compile time.
+ *
+ * @tparam K The type of the map's keys.
+ * @tparam V The type of the map's values.
+ * @tparam Hasher The hashing method used. Satisfies `IsHasher<K>` concept.
+ * @tparam ProbeMethod The probing method used. Satisfies `IsProbe` concept.
+ */
+template <typename K, typename V, typename Hasher = BasicHasher,
+          typename ProbeMethod = LinearProbe<1>>
+  requires(IsHasher<Hasher, K> && IsProbeMethod<ProbeMethod> &&
+           std::is_nothrow_move_assignable_v<Pair<K, V>> &&
+           std::is_nothrow_move_constructible_v<Pair<K, V>>)
 struct Map {
   /** @brief Inserts the value into the table with the given key. Requires that
    * the key is not already present. */
@@ -24,6 +34,7 @@ struct Map {
     std::size_t idx = find_open(u);
     Pair<K, V> p{std::forward<U>(u), std::forward<S>(s)};
     _table[idx].emplace(std::move(p));
+    _filled_slots.emplace_back(idx);
   }
 
   /** @brief Construct the value in-place at the given key. Requires that the
@@ -53,6 +64,7 @@ struct Map {
         idx = find_open(u);
 
       _table[idx].emplace(std::forward<U>(u), std::forward<S>(s));
+      _filled_slots.emplace_back(idx);
       return true;
     } else {
       std::size_t idx = pos.value();
@@ -74,6 +86,7 @@ struct Map {
         idx = find_open(u);
 
       _table[idx].emplace(std::forward<U>(u), std::forward<W>(w));
+      _filled_slots.emplace_back(idx);
       return true;
     }
     return false;
@@ -133,6 +146,13 @@ struct Map {
   /** @brief Return the table's current load factor. */
   constexpr double load_factor() const noexcept { return _load_factor; }
 
+#ifdef TRACK_HASH_STATS
+  /** @brief Return the hashing statistics collected so far. */
+  [[nodiscard]] constexpr HashStats const &stats() const noexcept {
+    return _stats;
+  }
+#endif
+
   /** @brief Return whether the table is empty. */
   constexpr bool empty() const noexcept { return _elements == 0; }
 
@@ -167,6 +187,60 @@ struct Map {
   }
 
 private:
+  /** @brief Calculate the index for the given element with the given probe
+   * offset. */
+  constexpr std::size_t probed_hash(std::size_t const hash,
+                                    std::size_t const probe) const noexcept {
+    return ProbeMethod{}(hash, probe, _table.size());
+  }
+
+  /** @brief Find the given key, or the first open slot at which it could be
+   * placed. Returns an expected which contains an index in both states. If the
+   * expected is in the error state, the index represents the place at which the
+   * key could be placed, otherwise it represents the index of that element in
+   * the table. */
+  constexpr std::expected<std::size_t, std::size_t> find(K const &k) const {
+    const std::size_t hash = Hasher{}(k);
+    std::size_t probe = 0;
+    std::size_t idx = probed_hash(hash, probe);
+#ifdef TRACK_HASH_STATS
+    bool home_collision = false;
+#endif
+    while (_table[idx].has_value()) {
+      if (_table[idx].value().first == k) {
+#ifdef TRACK_HASH_STATS
+        _stats.record(probe, home_collision);
+#endif
+        return idx;
+      } else {
+#ifdef TRACK_HASH_STATS
+        if (probe == 0)
+          home_collision = true;
+#endif
+        idx = probed_hash(hash, ++probe);
+      }
+    }
+#ifdef TRACK_HASH_STATS
+    _stats.record(probe, home_collision);
+#endif
+    return std::unexpected(idx);
+  }
+
+  /** @brief Finds the first open slot for the given key. */
+  constexpr std::size_t find_open(K const &k) const {
+    const std::size_t hash = Hasher{}(k);
+    std::size_t probe = 0;
+
+    while (_table[probed_hash(hash, probe)].has_value())
+      probe++;
+
+#ifdef TRACK_HASH_STATS
+    _stats.record(probe, probe > 0);
+#endif
+
+    return probed_hash(hash, probe);
+  }
+
   /** @brief Update the number of elements and load factor, rehashing the table
    * if the load factor exceeds the configured threshold. Returns a boolean
    * indicating whether the table was rehashed. */
@@ -181,67 +255,38 @@ private:
       return false;
   }
 
-  /** @brief Calculates the hash for the given key. */
-  constexpr std::size_t hash(K const &k, std::size_t probe) const {
-    for (std::size_t p = 1; p < HASH_PROBE_POWER; p++)
-      probe *= probe;
-
-    return (Hasher{}(k) + probe) % _table.size();
-  }
-
-  /** @brief Finds the first open slot for the given key. */
-  constexpr std::size_t find_open(K const &k) const {
-    std::size_t probe = 0;
-
-    while (_table[hash(k, probe)].has_value())
-      probe += HASH_PROBE_STEP;
-
-    return hash(k, probe);
-  }
-
   /** @brief Resize and rehash the table. Invalidates all previous indices. */
   constexpr void rehash() {
+#ifdef TRACK_HASH_STATS
+    ++_stats.times_rehashed;
+#endif
+
     auto tmp_table = std::move(_table);
 
     _table = std::vector<std::optional<Pair<K, V>>>(tmp_table.size() * 2,
                                                     std::nullopt);
     _load_factor /= 2.0;
 
-    for (auto &&k : std::move(tmp_table))
-      if (k.has_value())
-        _table[find_open(k.value().first)].emplace(std::move(k.value()));
-  }
-
-  /** @brief Find the given key, or the first open slot at which it could be
-   * placed. Returns an expected which contains an index in both states. If the
-   * expected is in the error state, the index represents the place at which the
-   * key could be placed, otherwise it represents the index of that element in
-   * the table. */
-  constexpr std::expected<std::size_t, std::size_t> find(K const &k) const {
-    std::size_t probe = 0;
-    std::size_t idx = hash(k, probe);
-    while (_table[idx].has_value()) {
-      if (_table[idx].value().first == k)
-        return idx;
-      else {
-        probe += HASH_PROBE_STEP;
-        idx = hash(k, probe);
-      }
+    for (std::size_t const idx : _filled_slots) {
+      auto entry = std::move(tmp_table.at(idx).value());
+      _table[find_open(entry.first)].emplace(std::move(entry));
     }
-    return std::unexpected(idx);
+
+    _filled_slots.clear();
+
+    // for (auto &&k : std::move(tmp_table))
+    //   if (k.has_value())
+    //     _table[find_open(k.value().first)].emplace(std::move(k.value()));
   }
 
-  static constexpr bool AUDIT = true;
-
-  /// @brief The step size used for linear probing
-  static constexpr std::size_t PROBE_STEP = 1;
-
-  /// @brief The load factor at or after which to rehash
-  static constexpr double LOAD_FACTOR_THRESH = 0.75;
+#ifdef TRACK_HASH_STATS
+  mutable HashStats _stats{};
+#endif
 
   std::size_t _elements = 0;
   double _load_factor = 0;
 
+  std::vector<std::size_t> _filled_slots{};
   std::vector<std::optional<Pair<K, V>>> _table =
       std::vector<std::optional<Pair<K, V>>>(4, std::nullopt);
 };
